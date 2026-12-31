@@ -2,28 +2,39 @@
 set -euo pipefail
 
 check_awscli() {
-    if ! command -v aws &> /dev/null; then
-        echo "AWS CLI is not installed." >&2
+    # Running it also catches a broken or half-finished install
+    if ! aws --version &> /dev/null; then
+        echo "AWS CLI is missing or broken." >&2
         return 1
     fi
 }
 
-install_awscli() {
-    echo "Installing AWS CLI v2 on Linux..."
+# The ( ) body runs in a subshell, so the cleanup trap stays inside this function
+install_awscli() (
+    echo "Installing AWS CLI v2..."
+
+    sudo apt-get clean
+    free_mb=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
+    if (( free_mb < 1000 )); then
+        echo "Only ${free_mb} MB free. Free up space or enlarge the volume." >&2
+        exit 1
+    fi
 
     sudo apt-get update -qq
     sudo apt-get install -y -qq curl unzip
 
-    local tmp_dir
-    tmp_dir=$(mktemp -d)
+    tmp_dir=$(mktemp -d -p "$HOME")
+    trap 'rm -rf "$tmp_dir"' EXIT
 
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$tmp_dir/awscliv2.zip"
     unzip -q "$tmp_dir/awscliv2.zip" -d "$tmp_dir"
-    sudo "$tmp_dir/aws/install" --update
 
-    aws --version
-    rm -rf "$tmp_dir"
-}
+    # Remove any broken previous install
+    sudo rm -rf /usr/local/aws-cli /usr/local/bin/aws /usr/local/bin/aws_completer
+    sudo "$tmp_dir/aws/install"
+
+    /usr/local/bin/aws --version
+)
 
 wait_for_instance() {
     local instance_id="$1"
@@ -57,8 +68,6 @@ create_ec2_instance() {
 }
 
 main() {
-    check_awscli || install_awscli
-
     # ===== EDIT THESE VALUES =====
     export AWS_DEFAULT_REGION="ap-south-1"   # your region
     AMI_ID=""
@@ -68,6 +77,11 @@ main() {
     SECURITY_GROUP_IDS=""                    # separate multiple IDs with spaces
     INSTANCE_NAME="Shell-Script-EC2-Demo"
     # =============================
+
+    if ! check_awscli; then
+        install_awscli
+        hash -r
+    fi
 
     if [[ -z "$AMI_ID" || -z "$KEY_NAME" || -z "$SUBNET_ID" || -z "$SECURITY_GROUP_IDS" ]]; then
         echo "Please fill in AMI_ID, KEY_NAME, SUBNET_ID and SECURITY_GROUP_IDS." >&2
